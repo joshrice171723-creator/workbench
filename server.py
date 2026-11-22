@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlparse
 import uuid
 
 from activity import page as activity_page
+from portable.host_links import host_links
 from portable.package import export as export_package
 from agent_adapter import AgentJob, capabilities
 from chat_workflow import ChatWorkflow
@@ -156,7 +157,7 @@ class Workbench:
                 item['events'] = []
                 live_jobs.append(item)
             workflow = ChatWorkflow(self).state() if self.project else {"chat_intake": None, "workflow_messages": []}
-            return {**workflow, "project": {'path': str(self.project), 'label': self.project.name, 'exists': True} if self.project else None, "installed": bool(home and (home / "project.json").is_file()),
+            return {**workflow, "host_links": host_links(self.project), "project": {'path': str(self.project), 'label': self.project.name, 'exists': True} if self.project else None, "installed": bool(home and (home / "project.json").is_file()),
                     "profile_applied": bool(home and (home / "profile.json").is_file() and not (home / "profile.disabled").exists()), "config": config, "active_task": self.active(), "runs": runs, "questions": questions,
                     "jobs": live_jobs + saved_jobs,
                     "capabilities": self.capability_cache or {"available": None, "note": "Check agent availability explicitly."},

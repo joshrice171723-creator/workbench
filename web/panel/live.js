@@ -25,7 +25,12 @@ function livePanel() {
     return element("div", "", field("Mode", mode), field("Action", action), field("Scope", scope), create);
   }
   function taskForm(state, task, running) {
-    if (!task || ["completed", "stopped"].includes(task.status)) return createTask();
+    if (!task) return createTask();
+    if (["completed", "stopped"].includes(task.status)) {
+      return element("div", "", element("h3", "", task.status === "completed" ? "Run completed" : "Run stopped"),
+        element("p", "", task.action), element("p", "", task.lifecycle?.reason || ""),
+        element("h3", "", "Start another task"), createTask());
+    }
     const title = element("h3", "", task.action);
     const form = element("div", "", title, element("code", "", task.id));
     const question = state.questions.find(q => q.required && !task.answers[q.id]);

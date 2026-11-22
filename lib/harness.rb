@@ -30,6 +30,7 @@ class HarnessCLI
       options.on("--phase PHASE") { |value| @options[:phase] = value }
       options.on("--file PATH") { |value| @options[:file] = value }
       options.on("--answer-channel CHANNEL", %w[cli form chat]) { |value| @options[:answer_channel] = value }
+      options.on("--coordinated") { @options[:coordinated] = true }
       options.on("--id ID") { |value| @options[:id] = value }
       options.on("--reason TEXT") { |value| @options[:reason] = value }
     end
@@ -421,6 +422,11 @@ class HarnessCLI
     guide = File.join(@home, "docs/WORKFLOW.md")
     puts "ACTION\n#{@task['action']}\nScope: #{@task['scope']}\nMode: #{@task['mode']}\n\n"
     puts "CONSTRAINTS\nExplicit answers: #{JSON.generate(answers)}\nRead the configured coding harness at #{File.expand_path(engine['instructions_path'], @project)}.\nPinned SHA-256: #{engine['sha256']}\nInstalled orchestration path: #{@home}\n\n"
+    if @options[:coordinated]
+      puts "VERIFICATION\nWorkbench runs scheduled checks and records their results. Inspect the current source and available receipts for your stage."
+      puts "REPORTING\nReturn your stage result to Workbench. Workbench records the review before it verifies or finishes the task."
+      return 0
+    end
     puts "VERIFICATION\nRun the configured baseline checks before application changes. Use only the agreed scope. Record actual results and resolve failed checks before completion.\n\n"
     puts "REPORTING\nRecord agent-authored review evidence tied to the current snapshot. Run verify and report all failed or missing gates.\n\n"
     puts File.read(guide) if File.file?(guide)

@@ -47,6 +47,7 @@ async function api(route, body) {
 async function loadProject() {
   projectState = await api("state");
   byId("project-name").textContent = projectState.project.label;
+  document.title = projectState.project.label + " · Workbench";
   const version = projectState.config?.engine?.version;
   const engine = byId("engine-version");
   engine.textContent = version ? "Engine " + version : "";
@@ -523,6 +524,16 @@ function recordedDetails(response) {
   const run = response.run;
   if (!run) { box.append(element("p", "", "No recorded runs.")); return box; }
   box.append(element("code", "run-id", run.id));
+  if (run.stage === "completed") {
+    for (const host of projectState?.host_links || []) {
+      const url = new URL(host.url);
+      url.searchParams.set("workbenchRun", run.id);
+      if (url.origin === new URL(document.referrer || location.href).origin) continue;
+      const link = element("a", "button", "Open in " + host.name);
+      link.href = url.href; link.target = "_blank"; link.rel = "noopener";
+      box.append(link);
+    }
+  }
   if (run.action) box.append(element("p", "run-action", run.action));
   box.append(element("div", "stage-status", element("small", "", "Latest recorded stage"),
     element("strong", "", stageName(run.stage))));

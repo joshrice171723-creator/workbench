@@ -110,8 +110,8 @@ class Runtime:
             selected = self.profile["profiles"][self.profile["active"]]
             docs = {doc["id"]: doc for doc in self.profile["documents"]}
             attached = [docs[key] for key in dict.fromkeys(selected["sharedDocs"] + options["docs"])]
-            prompt += "\\n" + "\\n\\n".join([selected["rules"], options["instructions"],
-                *(doc["filename"] + "\\n" + doc["content"] for doc in attached)])
+            prompt += "\n" + "\n\n".join([selected["rules"], options["instructions"],
+                *(doc["filename"] + "\n" + doc["content"] for doc in attached)])
         with tempfile.TemporaryDirectory(dir=self.folder) as tmp:
             root = Path(tmp)
             schema = root / "reply.schema.json"
@@ -135,16 +135,22 @@ class Runtime:
                 executable = shutil.which(os.environ.get("APEX_MUSE_EXECUTABLE") or "muse")
                 if not executable:
                     raise ValueError("Muse executable not found. Check PATH or APEX_MUSE_EXECUTABLE.")
-                cmd = [executable, "exec", "--json", "--permission-profile",
-                       ":read-only", "--prompt-file", str(prompt_file)]
+                cmd = [executable, "exec", "--json", "--prompt-file", str(prompt_file)]
+                if self.profile:
+                    cmd += ["--preset", "native-basic", "--approval-mode", "never", "--disable-shell",
+                            "--disable-write", "--disable-web-tools", "--workspace", str(self.project),
+                            "--reasoning-effort", options["effort"]]
+                else:
+                    cmd += ["--permission-profile", ":read-only"]
                 if options["model"]:
                     cmd += ["--model", options["model"]]
-                if self.profile:
-                    cmd += ["--reasoning-effort", options["effort"]]
                 if schema.exists():
                     cmd += ["--output-schema", str(schema)]
             else:
                 raise ValueError("Unsupported provider or write permission for " + stage)
+            requested = options.get("model") or (self.task["agent"]["model"] if actor == "Codex" else "provider default")
+            effort = options.get("effort") or "provider default"
+            publish(self.folder, stage, actor, f"Requested model {requested} · thinking effort {effort}")
             return stream_agent(self, stage, actor, cmd, prompt_file)
 
 
@@ -309,7 +315,7 @@ def run_owned(rt, answer):
         return completion_report(state)
     if state["stage"] == "stopped":
         return state.get("stop_message", "Stopped at the repair limit. ") + state["finding"]
-    agreement = rt.cli(["task", "prompt"]).stdout
+    agreement = rt.cli(["task", "prompt", "--coordinated"]).stdout
     if state["stage"] == "building":
         checkpoint(rt, state, "checks", "Interrupted builder. Check and audit actual source before any repair.")
     if answer:
@@ -373,7 +379,7 @@ def run_owned(rt, answer):
             try:
                 state["build_summary"] = rt.agent(stage, agreement +
                 "\nImplement the reviewed plan within scope. The coordinator owns .harness, checks, reviews, "
-                "and task lifecycle. Leave those records to it. Summarize the work.\n" + json.dumps(context), write)
+                "and task lifecycle. Report the work and the evidence available during this build. The coordinator runs after checks and verification later. Avoid predicting their results or invoking task verify.\n" + json.dumps(context), write)
             except (OSError, ValueError, RuntimeError) as exc:
                 checkpoint(rt, state, "build", str(exc))
                 raise
@@ -391,8 +397,12 @@ def run_owned(rt, answer):
             prompt = ("Independently audit the " + stage + " against the original request. Inspect relevant "
                       "files and actual receipts. Identify any unsupported acceptance criterion. Return JSON only "
                       "with verdict (one of " + ", ".join(allowed) + ") and a nonempty reason citing evidence.")
+            if stage == "plan_review":
+                prompt += (" This is a review of the proposed method. Baseline and after checks run after plan approval. "
+                           "Assess whether the plan can measure the requested outcome. Treat proposed checks as future work. "
+                           "A plan can pass before those receipts exist. Include only the single requested JSON object.")
             if owns_criteria(rt, stage):
-                prompt += (" For pass also return criteria using all IDs and evidence fields in "
+                prompt += (" You own the structured review at this stage. The coordinator saves your returned criteria, then runs task verify. Inspect the current check receipts. For pass return criteria using all IDs and evidence fields in "
                            ".harness/templates/REVIEW.json. Read the pinned review instructions.")
             reply = object_reply(rt.agent(stage, prompt + "\n" + agreement + json.dumps(context)))
             action, reason = reply.get("verdict"), reply.get("reason")
@@ -407,6 +417,8 @@ def run_owned(rt, answer):
             if rt.task.get("profile_sha256"):
                 receipt["profile_sha256"] = rt.task["profile_sha256"]
             publish(rt.folder, stage, assignment(rt, stage)["provider"], "Audit verdict: " + action)
+            public_reason = " ".join(reason.split())
+            publish(rt.folder, stage, assignment(rt, stage)["provider"], public_reason[:480])
             save(rt.folder / "audit.json", receipt)
             rt.cli(["internal", "audit-step", "--file", str(rt.folder / "audit.json")])
             if action != "pass":

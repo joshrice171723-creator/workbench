@@ -1,5 +1,7 @@
 # Portable harness panel
 
+For the standalone project picker and workspace MCP tools, use the [project workspace](PROJECTS.md).
+
 Use Ruby 3.1+, Python 3.10+, and Node 22+. Put each runtime and selected agent CLI on PATH.
 Use the existing local Codex and Muse sign-ins.
 
@@ -83,26 +85,22 @@ Start a project-bound Node host at http://127.0.0.1:8794/__workbench/.
 node "$destination/.harness/portable/mount.cjs" "$destination" 8794
 ```
 
-For the original Factory, install into its directory. Use this launcher beside `factory-server.cjs`.
-Each mount starts one Workbench process on an ephemeral loopback port.
+Mount the panel beside an existing Node HTTP request handler. Pass the selected project directory and your app handler to this function.
+Listen on the returned server with a loopback address.
 
 ```javascript
-const {createServer} = require("./factory-server.cjs");
+const {createServer} = require("node:http");
 const {mountWorkbench} = require("./.harness/portable/mount.cjs");
 
-async function start() {
-  const panel = await mountWorkbench(__dirname);
-  const server = createServer(__dirname);
-  const [factory] = server.listeners("request");
-  server.removeListener("request", factory);
-  server.on("request", (req, res) => {
-    if (!panel.handle(req, res)) factory.call(server, req, res);
+async function createAppServer(projectDirectory, appHandler) {
+  const panel = await mountWorkbench(projectDirectory);
+  const server = createServer((req, res) => {
+    if (!panel.handle(req, res)) appHandler(req, res);
   });
   server.on("close", panel.close);
-  process.once("exit", panel.close);
-  server.listen(8794, "127.0.0.1");
+  return server;
 }
-start().catch(console.error);
+module.exports = {createAppServer};
 ```
 
 ## MCP and activity

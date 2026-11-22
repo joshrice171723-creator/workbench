@@ -8,11 +8,23 @@ const path = require("node:path");
 const prefix = "/__workbench/";
 
 // Mount on a loopback host. The child owns exactly one project for its lifetime.
-async function mountWorkbench(project, {python = process.env.HARNESS_PYTHON || "python", appTools} = {}) {
+async function mountWorkbench(project, {python = process.env.HARNESS_PYTHON || "python", appTools, workDirectories} = {}) {
   const root = path.resolve(project);
   const args = [path.join(root, ".harness/server.py"), "--project", root, "--port", "0", "--bound"];
   if (appTools) args.push("--app-tools", path.resolve(root, appTools));
-  const child = spawn(python, args, {cwd: root, windowsHide: true, stdio: ["ignore", "pipe", "inherit"]});
+  const env = {...process.env};
+  if (workDirectories) {
+    const fs = require("node:fs/promises");
+    for (const name of ["scratch", "tmp"]) {
+      const expected = path.join(root, ".harness", "workspace-env", name);
+      if (workDirectories[name] !== expected || await fs.realpath(expected) !== expected) {
+        throw Error("The work directory does not belong to this project.");
+      }
+    }
+    Object.assign(env, {TMPDIR: workDirectories.tmp, TMP: workDirectories.tmp, TEMP: workDirectories.tmp,
+      APEX_WORKSPACE_SCRATCH: workDirectories.scratch});
+  }
+  const child = spawn(python, args, {cwd: root, env, windowsHide: true, stdio: ["ignore", "pipe", "inherit"]});
   const lines = createInterface({input: child.stdout});
   const port = await new Promise((resolve, reject) => {
     child.once("error", reject);

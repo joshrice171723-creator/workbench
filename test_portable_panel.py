@@ -31,7 +31,7 @@ AGENT = '''import json, sys, time
 from pathlib import Path
 home = Path(".harness")
 args = sys.argv[1:]
-muse = "--permission-profile" in args
+muse = "--prompt-file" in args
 if muse and (home / "provider-failure").exists():
     print("unauthorized PRIVATE-PROVIDER-TEXT", file=sys.stderr)
     sys.exit(7)
@@ -190,6 +190,8 @@ class PortablePanel(unittest.TestCase):
         self.assertEqual([c["stage"] for c in calls], ["plan", "planReview", "build", "buildReview"])
         for call in calls:
             self.assertIn("SHARED-RULE", call["prompt"])
+            self.assertIn("Workbench runs scheduled checks", call["prompt"])
+            self.assertNotIn("Run verify and report all failed or missing gates.", call["prompt"])
             self.assertEqual("AUDITOR-DOCUMENT" in call["prompt"], call["stage"] == "buildReview")
             model = "muse-spark-1.3" if call["stage"].endswith("Review") else "gpt-6.2-astra"
             self.assertIn(model, call["args"])
@@ -312,7 +314,7 @@ class PortablePanel(unittest.TestCase):
         with patch.object(rt, "agent", side_effect=probe):
             self.assertIn("Completed", run(rt))
         calls = [json.loads(line) for line in (self.home / "calls.jsonl").read_text().splitlines()]
-        muse_calls = [call for call in calls if "--permission-profile" in call["args"]]
+        muse_calls = [call for call in calls if "--prompt-file" in call["args"]]
         self.assertEqual([call["stage"] for call in muse_calls], list(efforts))
         for call in muse_calls:
             with self.subTest(stage=call["stage"]):

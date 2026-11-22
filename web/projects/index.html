@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Workbench projects</title><link rel="stylesheet" href="projects/styles.css">
+  <script defer src="projects/app.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="picker"><label for="project">Project</label><select id="project"></select><button id="add">Add project</button></div>
+    <nav aria-label="Project workspace"><button id="panel" aria-pressed="true">Workbench</button><button id="environment" aria-pressed="false">Environment</button></nav>
+  </header>
+  <main>
+    <p id="status" role="status" aria-live="polite" hidden></p>
+    <iframe id="frame" title="Selected project Workbench" hidden></iframe>
+    <section id="settings" hidden>
+      <div class="heading"><div><h1>Project environment</h1><p id="folder"></p></div><button id="prepare" class="primary">Prepare environment</button></div>
+      <div class="grid">
+        <section><h2>Setup</h2><dl id="details"></dl></section>
+        <section><h2>Project checks</h2><ul id="checks"></ul></section>
+        <section><h2>Local tools</h2><dl id="programs"></dl></section>
+        <section><h2>Workspace MCP</h2><label for="endpoint">Endpoint</label><input id="endpoint" readonly><button id="copy">Copy endpoint</button></section>
+      </div>
+      <section class="cleanup"><h2>Clean work files</h2><p>Inspect temporary files and scratch files in this project’s managed work directory.</p>
+        <button id="preview">Preview cleanup</button><div id="inventory" hidden><p id="total"></p><ul id="files"></ul><button id="clean">Clean listed files</button></div>
+      </section>
+    </section>
+    <section id="empty" hidden><h1>Select a project</h1><p>Add a local project directory to open its Workbench.</p><button id="empty-add" class="primary">Add project</button></section>
+  </main>
+  <dialog id="new-project" aria-labelledby="add-title"><form id="form"><h2 id="add-title">Add project</h2>
+    <label for="path">Project directory</label><input id="path" required autocomplete="off" placeholder="Absolute path to your project">
+    <p id="add-error" role="alert"></p><div class="dialog-actions"><button type="button" id="cancel">Cancel</button><button class="primary">Add project</button></div>
+  </form></dialog>
+</body></html>

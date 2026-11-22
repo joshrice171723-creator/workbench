@@ -568,6 +568,7 @@ module WorkbenchCommands
     answer_records.each do |question, record|
       puts "#{question}: #{JSON.generate(record.fetch('source', { 'kind' => 'unrecorded' }))}"
     end
+    return result if @options[:coordinated]
     puts "\nWORKFLOW CONTROL\nUse the same task ID from CLI, chat, and UI. Record each repair with task repair-round before editing. The configured round limit is #{repair_limit}. Stop and report when the limit is reached. Run task finish only after current checks and review pass. Do not invent permissions or verification."
     result
   end

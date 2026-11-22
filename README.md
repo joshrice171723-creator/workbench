@@ -1,5 +1,7 @@
 # Apex Workbench
 
+Open the [project workspace](docs/PROJECTS.md) to select a project, prepare its environment, and use the Workbench Factory designer. The same project-bound panel can run inside another app.
+
 Apex Workbench coordinates coding tasks from a terminal or an existing coding-agent session. It records the task scope, project rules, user decisions, checks, reviews, and repair rounds in the project.
 
 Use the bundled engineering instructions or pin a different coding harness. The harness defines how the agent should work. Workbench records which instructions apply and checks the evidence required to finish.
@@ -14,7 +16,7 @@ History shows recorded checks, audits, and returns. [Install, mount, and export 
 
 ## How it works
 
-The optional Codex and Muse workflow uses one chat for discovery, planning, implementation, and the final result. [Setup, commands and assessment replay](docs/AUDITED_WORKFLOW.md)
+The diagram shows the default Audited workflow. The three audits can return work to planning or building. In Design, choose an agent, model, instructions, and documents for each supported stage. Fast can give the build reviewer the final criteria and skip the separate final audit. [Setup, commands and assessment replay](docs/AUDITED_WORKFLOW.md)
 
 ```mermaid
 flowchart TD
