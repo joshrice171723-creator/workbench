@@ -294,7 +294,8 @@ class WorkbenchTest < Minitest::Test
     FileUtils.mkdir_p(@project)
     installed
     id = started["task_id"]
-    snapshot = Dir.glob(File.join(@project, ".harness/tasks", id, "snapshots/*.json")).fetch(0)
+    folder = File.join(@project, ".harness/tasks", id, "snapshots")
+    snapshot = File.join(folder, Dir.glob("*.json", base: folder).fetch(0))
     assert_operator snapshot.size, :<, 260 if Gem.win_platform?
     assert_match(/\A[0-9a-f]{64}\z/, JSON.parse(File.read(snapshot))["snapshot_sha256"])
     assert_equal "pass", JSON.parse(ok("runs", "show", id)).dig("ledger", "verdict")

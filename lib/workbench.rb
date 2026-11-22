@@ -3,7 +3,7 @@ module WorkbenchCommands
     case @argv.first
     when "setup"
       @argv.shift
-      allowed = %w[init discover configure inspect-engine check-engine]
+      allowed = %w[init install discover configure inspect-engine check-engine profile-import profile-export profile-setting profile-disable]
       @argv[0] = "unknown-setup-command" unless allowed.include?(@argv.first)
     when "task"
       @argv.shift
@@ -22,16 +22,19 @@ module WorkbenchCommands
   private
 
   def initialize_project
-    raise ".harness already exists; init refuses to overwrite" if File.exist?(@home)
-    FileUtils.mkdir(@home)
-    %w[lib config docs templates engine web].each do |name|
-      origin = File.join(runtime_root, name)
-      FileUtils.cp_r(origin, @home) if File.directory?(origin)
+    if @command == "init" && File.exist?(@home)
+      raise ".harness already exists; init refuses to overwrite"
     end
-    FileUtils.mkdir(File.join(@home, "bin"))
-    %w[bin/harness bin/agent_bridge.py audited_flow.py quick_bench.py workflow_job.py test_audited_flow.py agent_adapter.py chat_workflow.py server.py].each do |name|
-      FileUtils.cp(File.join(runtime_root, name), File.join(@home, name))
+    FileUtils.mkdir_p(@home)
+    File.open(File.join(@home, "runtime.lock"), "a") do |lock|
+      lock.flock(File::LOCK_EX)
+      return upgrade_project if File.file?(File.join(@home, "project.json"))
+      install_runtime([])
+      initialize_settings
     end
+  end
+
+  def initialize_settings
     config = read(File.join(@home, "config/project.example.json"))
     instruction = ".harness/engine/ENGINE.md"
     included = matching_paths(@home, "engine/**/*").select { |path| File.file?(path) }.sort.to_h do |path|
@@ -48,6 +51,48 @@ module WorkbenchCommands
     0
   end
 
+  def upgrade_project
+    # Upgrade runtime files only. Preserve installed engine pins and all project records.
+    pins = project_config.fetch("engine", {})
+    protected = [pins["instructions_path"], *pins.fetch("included_files", {}).keys].compact
+    install_runtime(protected)
+    output("installed" => @home, "version" => HarnessCLI::VERSION)
+    0
+  end
+
+  def install_runtime(protected)
+    manifest = File.join(runtime_root, "MANIFEST.sha256")
+    raise "Install inside the project" unless File.realpath(@home) == @home
+    entries = File.readlines(manifest, chomp: true).map do |line|
+      digest, relative = line.split("  ", 2)
+      raise "Invalid runtime manifest entry" unless relative&.match?(%r{\A[\w.-]+(?:/[\w.-]+)*\z}) &&
+        relative.split("/").none? { |part| part.start_with?(".") }
+      source = bounded(runtime_root, relative)
+      raise "Distribution hash mismatch: #{relative}" unless file_hash(source) == digest
+      relative
+    end
+    # project-profile.json is an explicit import. Never install it over live settings.
+    (entries + ["MANIFEST.sha256"]).each do |relative|
+      source = File.join(runtime_root, relative)
+      target = File.join(@home, relative)
+      next if source == target || protected.include?(".harness/" + relative)
+      next if File.file?(target) && relative == "config/questions.json"
+      parent = File.dirname(target)
+      ancestor = parent
+      ancestor = File.dirname(ancestor) until File.exist?(ancestor)
+      raise "Invalid install directory: #{relative}" unless File.realpath(ancestor) == ancestor
+      FileUtils.mkdir_p(parent)
+      next if File.file?(target) && file_hash(target) == file_hash(source)
+      draft = target + ".install-" + SecureRandom.hex(6)
+      begin
+        FileUtils.cp(source, draft)
+        File.rename(draft, target)
+      ensure
+        FileUtils.rm_f(draft)
+      end
+    end
+  end
+
   def dispatch
     if @command == "freeze-agreement"
       load_task
@@ -61,14 +106,26 @@ module WorkbenchCommands
       require_agreement
       data = read(File.expand_path(@options.fetch(:file), @project))
       raise "Invalid audit stage" unless %w[plan_review build_review final_review].include?(data["stage"])
-      raise "Invalid audit verdict" unless %w[pass replan repair].include?(data["verdict"])
+      if data["verdict"] == "skipped"
+        raise "Skip conflicts with pinned profile" unless fast_skip? && data["stage"] == "final_review"
+      elsif !%w[pass replan repair].include?(data["verdict"])
+        raise "Invalid audit verdict"
+      end
+      if @task["profile"] && data["profile_sha256"] != @task["profile_sha256"]
+        raise "Audit profile differs from the run pin"
+      end
       raise "Audit needs a finding or evidence" if data["reason"].to_s.strip.empty?
       raise "Missing plan fingerprint" unless data["plan_sha256"].to_s.match?(/\A[0-9a-f]{64}\z/)
       raise "Stale audit" unless data["snapshot_sha256"] == source_snapshot["snapshot_sha256"]
-      immutable(File.join(@task_dir, "audits", unique_id + ".json"), data)
+      previous = matching_paths(@task_dir, "audits/*.json").max if data["verdict"] == "skipped"
+      unless previous && read(previous) == data
+        immutable(File.join(@task_dir, "audits", unique_id + ".json"), data)
+      end
       output(data)
       return 0
     end
+    return upgrade_project if @command == "install"
+    return portable_profile if %w[profile-import profile-export profile-setting profile-disable].include?(@command)
     return configure_project if @command == "configure"
     return inspect_engine if @command == "inspect-engine"
     if @command == "check-engine"
@@ -97,6 +154,78 @@ module WorkbenchCommands
       return lifecycle_command
     end
     super
+  end
+
+  # Read project settings for legacy tasks. Profile tasks own their execution inputs from creation.
+  def project_config
+    config = super
+    profile = @candidate_profile || @starting_profile || @task&.fetch("profile", nil)
+    return config unless profile
+    selected = profile.fetch("profiles").fetch(profile.fetch("active"))
+    config.merge("checks" => profile.fetch("checks"), "benchmark" => profile.fetch("benchmark"),
+      "execution" => config.fetch("execution").merge("workflow" => "audited",
+        "max_repair_rounds" => selected.dig("stages", "buildReview", "limit")))
+  end
+
+  def validated_profile(candidate, settings)
+    args = ["node", File.join(runtime_root, "portable/profile.cjs")]
+    args << "default" unless candidate
+    json, error, result = Open3.capture3(*args, stdin_data: JSON.generate(candidate))
+    raise error.strip unless result.success?
+    candidate = JSON.parse(json)
+    inherited = settings.fetch("checks")
+    supplied = candidate.fetch("checks", [])
+    raise "Checks must be an array" unless supplied.is_a?(Array)
+    inherited.each do |check|
+      other = supplied.find { |row| row.fetch("name") == check["name"] }
+      raise "Change the inherited check in Project setup: #{check['name']}" if other && other != check
+    end
+    candidate["checks"] = inherited + supplied.reject { |row| inherited.any? { |check| check["name"] == row["name"] } }
+    if inherited.any? { |check| check["benchmark"] } && candidate.key?("benchmark") && candidate["benchmark"] != settings["benchmark"]
+      raise "Change the inherited benchmark in Project setup"
+    end
+    candidate["benchmark"] ||= settings.fetch("benchmark", {})
+    candidate
+  end
+
+  def portable_profile
+    path = File.join(@home, "profile.json")
+    disabled = File.join(@home, "profile.disabled")
+    if @command == "profile-disable"
+      FileUtils.touch(disabled)
+      output("profile_enabled" => false)
+      return 0
+    end
+    file = @command == "profile-import" ? File.expand_path(@options.fetch(:file), @project) : path
+    input = read(file) if @command == "profile-import" || File.file?(file)
+    candidate = validated_profile(input, project_config)
+    if @command == "profile-setting"
+      mode, key, value = @argv
+      raise "Invalid profile" unless %w[audited fast].include?(mode)
+      stages = candidate.fetch("profiles").fetch(mode).fetch("stages")
+      case key
+      when "set_repair_budget"
+        limit = Integer(value)
+        raise "Use 1 to 20 rounds" unless (1..20).cover?(limit)
+        stages.fetch("buildReview")["limit"] = limit
+      when "set_builder_effort"
+        raise "Unsupported effort" unless %w[low medium high xhigh].include?(value)
+        stages.fetch("build")["effort"] = value
+      else raise "Unknown setting"
+      end
+    end
+    if @command != "profile-export"
+      @candidate_profile = candidate
+      checks
+      benchmark_contract if checks.any? { |check| check["benchmark"] }
+      # Keep the last valid profile available to simultaneous readers.
+      draft = path + ".tmp"
+      File.write(draft, JSON.generate(candidate))
+      File.rename(draft, path)
+      FileUtils.rm_f(disabled) if @command == "profile-import"
+    end
+    output(candidate)
+    0
   end
 
   def inspect_engine
@@ -188,6 +317,20 @@ module WorkbenchCommands
       raise "An active task already owns this workspace. Pause, stop, or finish it first." if verified_lifecycle["status"] == "active"
     end
     @task = nil
+    file = File.join(@home, "profile.json")
+    if File.file?(file) && !File.exist?(File.join(@home, "profile.disabled"))
+      @starting_profile = validated_profile(read(file), project_config)
+      configured = checks
+      raise "Configure a required check before starting a profile run" unless configured.any? { |row| row["required"] || row["benchmark"] }
+      if %w[audit refactor].include?(@argv.first)
+        after_only = configured.select { |row| row["phases"] == ["after"] }
+        unless after_only.empty?
+          names = after_only.map { |row| row.fetch("name") }.join(", ")
+          raise "Configure both baseline and after phases for #{@argv.first}: #{names}"
+        end
+      end
+      benchmark_contract if configured.any? { |row| row["benchmark"] }
+    end
     super
   end
 
@@ -314,6 +457,11 @@ module WorkbenchCommands
     raise "Task is completed. Start a new task before implementation or checks." if lifecycle["status"] == "completed"
   end
 
+  def fast_skip?
+    profile = @task["profile"]
+    profile && profile["active"] == "fast" && profile.dig("profiles", "fast", "stages", "finalReview", "enabled") == false
+  end
+
   def completion_issues(snapshot)
     issues = super
     return issues unless @task.dig("execution", "workflow") == "audited"
@@ -325,6 +473,14 @@ module WorkbenchCommands
     same_source = [build, final].all? { |row| row && row["snapshot_sha256"] == snapshot["snapshot_sha256"] }
     same_plan = recent.any? && [build, final].all? { |row| row && row["plan_sha256"] == recent.first["plan_sha256"] }
     passed = [recent.first, build, final].all? { |row| row && row["verdict"] == "pass" }
+    if fast_skip?
+      last = matching_paths(@task_dir, "reviews/*.json").max
+      passed = recent.first&.fetch("verdict") == "pass" && build&.fetch("verdict") == "pass" &&
+        final&.fetch("verdict") == "skipped" && last && build["criteria"] == read(last)["criteria"]
+    end
+    if @task["profile"]
+      passed &&= [recent.first, build, final].all? { |row| row && row["profile_sha256"] == @task["profile_sha256"] }
+    end
     unless same_source && same_plan && passed && final["stage"] == "final_review"
       issues << "The reviewed plan, build audit and final audit must pass for the current work"
     end

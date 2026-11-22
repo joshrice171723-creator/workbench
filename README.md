@@ -7,6 +7,11 @@ Use the bundled engineering instructions or pin a different coding harness. The 
 - **CLI** to configure a project, start tasks, run checks, and compare past runs.
 - **Existing agent session** to ask Codex or RubyMine Air to use the same workflow. [Use an existing session](#use-an-existing-codex-or-rubymine-session)
 
+## Portable harness panel
+
+Use Design to edit project profiles. Use Live run to start or resume a task.
+History shows recorded checks, audits, and returns. [Install, mount, and export the panel](docs/PORTABLE_PANEL.md)
+
 ## How it works
 
 The optional Codex and Muse workflow uses one chat for discovery, planning, implementation, and the final result. [Setup, commands and assessment replay](docs/AUDITED_WORKFLOW.md)

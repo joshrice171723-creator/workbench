@@ -39,6 +39,10 @@ class PortableCliTest < Minitest::Test
     File.join(@project, relative)
   end
 
+  def project_files(pattern)
+    Dir.glob(pattern, base: @project).map { |name| path(name) }
+  end
+
   def write(relative, content)
     FileUtils.mkdir_p(File.dirname(path(relative)))
     File.binwrite(path(relative), content)
@@ -87,7 +91,7 @@ class PortableCliTest < Minitest::Test
   end
 
   def records
-    Dir.glob(path('.harness/tasks/**/*')).select { |f| File.file?(f) && %w[.json .log].include?(File.extname(f)) }
+    project_files('.harness/tasks/**/*').select { |f| File.file?(f) && %w[.json .log].include?(File.extname(f)) }
       .map { |f| File.read(f) }.join("\n")
   end
 
@@ -124,7 +128,7 @@ class PortableCliTest < Minitest::Test
   end
 
   def test_discovery_does_not_install_dependencies_or_change_project
-    original = Dir.glob(path('**/*')).select { |f| File.file?(f) }.to_h { |f| [f, Digest::SHA256.file(f).hexdigest] }
+    original = project_files('**/*').select { |f| File.file?(f) }.to_h { |f| [f, Digest::SHA256.file(f).hexdigest] }
     output = succeeds('discover')
     assert_match(/backend|rails/i, output)
     assert_match(/frontend|react/i, output)
@@ -267,7 +271,7 @@ class PortableCliTest < Minitest::Test
     start
     complete_checks
     succeeds('verify')
-    evidence = Dir.glob(path('.harness/tasks/**/stdout.log')).first
+    evidence = project_files('.harness/tasks/**/stdout.log').first
     refute_nil evidence
     File.write(evidence, 'Fabricated output')
     fails('verify')
@@ -311,9 +315,9 @@ class PortableCliTest < Minitest::Test
     start
     complete_checks
     succeeds('verify')
-    task_dir = Dir.glob(path('.harness/tasks/*')).find { |file| File.directory?(file) }
+    task_dir = project_files('.harness/tasks/*').find { |file| File.directory?(file) }
     review_dir = File.join(task_dir, 'reviews')
-    original_review = Dir.glob(File.join(review_dir, '*.json')).first
+    original_review = File.join(review_dir, Dir.glob('*.json', base: review_dir).fetch(0))
     refute_nil original_review
     FileUtils.cp(original_review, File.join(review_dir, 'zzzz-injected-review.json'))
     assert_match(/ledger|unregistered|integrity|record/i, fails('verify'))

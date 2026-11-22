@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Workbench</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="guidelines.js"></script>
+  <script defer src="profile.js"></script>
+  <script defer src="models.js"></script>
+  <script defer src="mcp-client.js"></script>
+  <script defer src="live.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <aside class="rail">
+    <div class="brand"><div class="brand-mark" aria-hidden="true">W</div><div>Workbench</div></div>
+    <nav aria-label="Workspace">
+      <button data-view="workflow" aria-current="page"><span aria-hidden="true">⌘</span> Design</button>
+      <button data-view="live"><span aria-hidden="true">▷</span> Live run</button>
+      <button data-view="history"><span aria-hidden="true">◷</span> History</button>
+      <button data-view="documents"><span aria-hidden="true">▤</span> Documents</button>
+      <button data-view="rules"><span aria-hidden="true">☷</span> Shared rules</button>
+    </nav>
+  </aside>
+  <div class="workspace">
+    <header class="topbar">
+      <div class="location"><strong id="project-name">Project</strong><small id="engine-version" hidden></small></div>
+      <div class="actions"><button class="button primary" id="apply-profile">Apply profile</button><button class="button" id="import">Import</button><button class="button" id="export">Export profile</button></div>
+    </header>
+    <main>
+      <div class="titlebar">
+        <div><h1 id="view-title">Workflow</h1><p id="view-description">Configure stages, agent instructions, and audit return paths.</p></div>
+        <div id="profile-group"><span id="profile-label">Build profile</span><div class="profiles" role="group" aria-labelledby="profile-label">
+          <button data-profile="audited" aria-pressed="true">Audited</button>
+          <button data-profile="fast" aria-pressed="false"><span aria-hidden="true">ϟ</span> Fast</button>
+        </div></div>
+      </div>
+      <div id="content"></div>
+    </main>
+  </div>
+  <input type="file" id="profile-file" accept=".json,application/json" hidden>
+  <input type="file" id="document-files" accept=".md,.txt,.json,.yaml,.yml,.toml" multiple hidden>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <div class="dialog-heading"><h2 id="dialog-title"></h2><button class="button icon-button" id="close-dialog" aria-label="Close">×</button></div>
+    <div id="dialog-content"></div>
+  </dialog>
+  <div id="notice" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

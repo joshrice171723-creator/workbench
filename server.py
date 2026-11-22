@@ -3,6 +3,7 @@ import argparse
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
 import json
 import mimetypes
 from pathlib import Path
@@ -14,6 +15,8 @@ import tempfile
 from urllib.parse import parse_qs, urlparse
 import uuid
 
+from activity import page as activity_page
+from portable.package import export as export_package
 from agent_adapter import AgentJob, capabilities
 from chat_workflow import ChatWorkflow
 from workflow_job import WorkflowJob
@@ -49,6 +52,7 @@ def recorded_lifecycle(task_folder):
 class Workbench:
     def __init__(self, project=None, executable=None, agent_factory=AgentJob):
         self.project = self.project_path(project) if project else None
+        self.bound = False
         self.executable = executable
         self.agent_factory = agent_factory
         self.token = secrets.token_urlsafe(32)
@@ -63,6 +67,10 @@ class Workbench:
         if not root.is_dir():
             raise ValueError("Select a project directory.")
         return root
+
+    @property
+    def panel_id(self):
+        return hashlib.sha256(str(self.require_project()).encode()).hexdigest()[:24]
 
     def require_project(self):
         if self.project is None:
@@ -82,7 +90,7 @@ class Workbench:
         task = read_json(home / "tasks" / task_id / "task.json")
         if task is None:
             return None
-        task = {key: value for key, value in task.items() if key != "initial_snapshot"}
+        task = {key: value for key, value in task.items() if key not in {"initial_snapshot", "profile"}}
         task["id"] = task_id
         folder = home / "tasks" / task_id
         answers = {}
@@ -97,6 +105,8 @@ class Workbench:
         if task.get("execution", {}).get("workflow") == "audited":
             loop = read_json(home / "loops" / task_id / "state.json", {})
             task["loop_stage"] = loop.get("stage")
+            if task["loop_stage"] == "question":
+                task["question"] = loop.get("question")
         return task
 
     def busy(self):
@@ -123,6 +133,7 @@ class Workbench:
                     record = read_json(folder / "task.json")
                     if record:
                         record.pop('initial_snapshot', None)
+                        record.pop('profile', None)
                         record['lifecycle'] = recorded_lifecycle(folder)
                         record['status'] = record['lifecycle']['status']
                         runs.append(record)
@@ -146,10 +157,18 @@ class Workbench:
                 live_jobs.append(item)
             workflow = ChatWorkflow(self).state() if self.project else {"chat_intake": None, "workflow_messages": []}
             return {**workflow, "project": {'path': str(self.project), 'label': self.project.name, 'exists': True} if self.project else None, "installed": bool(home and (home / "project.json").is_file()),
-                    "config": config, "active_task": self.active(), "runs": runs, "questions": questions,
+                    "profile_applied": bool(home and (home / "profile.json").is_file() and not (home / "profile.disabled").exists()), "config": config, "active_task": self.active(), "runs": runs, "questions": questions,
                     "jobs": live_jobs + saved_jobs,
                     "capabilities": self.capability_cache or {"available": None, "note": "Check agent availability explicitly."},
                     "csrf_token": self.token}
+
+    def live_state(self):
+        with self.lock:
+            task = self.active()
+            jobs = [self.job_snapshot(job) for job in self.jobs.values()
+                    if task and (job.get("task_id") if isinstance(job, dict) else job.snapshot().get("task_id")) == task["id"]]
+            return {"active_task": task, "jobs": jobs, "questions": read_json(
+                self.require_project() / ".harness/config/questions.json", {}).get("questions", [])}
 
     def cli(self, args, timeout=120):
         project = self.require_project()
@@ -157,7 +176,7 @@ class Workbench:
         if not ruby:
             raise ValueError("Ruby was not found on PATH. Install the project's Ruby runtime.")
         installed = project / ".harness/bin/harness"
-        script = installed if installed.is_file() else ROOT / "bin/harness"
+        script = ROOT / "bin/harness" if args[:2] == ["setup", "install"] or not installed.is_file() else installed
         result = subprocess.run([ruby, str(script), *args, "--project", str(project)], cwd=project,
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
         output = result.stdout + result.stderr
@@ -216,9 +235,13 @@ class Workbench:
                     if not isinstance(job, dict) and job.snapshot()['state'] in {'starting', 'running'}:
                         job.cancel()
                         job.wait(10)
+            if route == "/api/profile":
+                return self.cli_with_json(["setup", "profile-import"], payload)["data"]
             if self.busy():
                 raise ValueError("A job is active. Wait for it or cancel its owned agent process.")
             if route == "/api/project":
+                if self.bound:
+                    raise ValueError("This panel is bound to its project.")
                 self.project = self.project_path(payload["path"])
                 self.jobs = {}
                 self.capability_cache = None
@@ -230,7 +253,7 @@ class Workbench:
             if route == "/api/setup":
                 action = payload.get("action")
                 if action == "install":
-                    return self.require_success(self.cli(["setup", "init"]))
+                    return self.require_success(self.cli(["setup", "install"]))
                 if action == "discover":
                     return self.require_success(self.cli(["setup", "discover"]))
                 if action == "inspect-engine":
@@ -359,12 +382,55 @@ class Handler(BaseHTTPRequestHandler):
     def valid_host(self):
         return self.headers.get("Host", "") in {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
 
+    def surface(self):
+        url = urlparse(self.path)
+        app = self.server.app
+        if not url.path.startswith("/__workbench/"):
+            return app, url
+        tail = url.path[len("/__workbench/"):]
+        if not app.bound:
+            with self.server.project_lock:
+                if not tail:
+                    app.require_project()
+                    self.send_response(302)
+                    self.send_header("Location", "/__workbench/" + app.panel_id + "/")
+                    self.end_headers()
+                    return None, url
+                key, sep, tail = tail.partition("/")
+                app = self.server.panels.get(key)
+                if not app or not sep:
+                    raise ValueError("Unknown project panel.")
+        path = "/" + tail if tail.startswith("api/") or tail == "mcp" else "/panel/" + (tail or "index.html")
+        return app, url._replace(path=path)
+
     def do_GET(self):
         if not self.valid_host():
             return self.respond(403, {"error": "Loopback host required."})
-        url = urlparse(self.path)
-        app = self.server.app
         try:
+            app, url = self.surface()
+            if app is None:
+                return
+            if url.path == "/api/package":
+                with tempfile.TemporaryDirectory() as tmp:
+                    archive = Path(tmp) / "workbench-kit.zip"
+                    export_package(ROOT, archive, app.require_project())
+                    content = archive.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Disposition", 'attachment; filename="workbench-kit.zip"')
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                self.wfile.write(content)
+                return
+            if url.path == "/api/live":
+                return self.respond(200, app.live_state())
+            if url.path == "/api/profile":
+                return self.respond(200, app.require_success(app.cli(["setup", "profile-export"]))["data"])
+            if url.path == "/api/events":
+                query = parse_qs(url.query)
+                return self.respond(200, activity_page(app.require_project(), query.get("id", [""])[0],
+                                                       int(query.get("after", ["0"])[0])))
             if url.path == "/api/state":
                 return self.respond(200, app.state())
             if url.path == "/api/job":
@@ -383,7 +449,7 @@ class Handler(BaseHTTPRequestHandler):
                 relative = parse_qs(url.query).get("path", [""])[0]
                 root = (project / ".harness/tasks").resolve()
                 target = (root / relative).resolve(strict=True)
-                if not target.is_relative_to(root) or target.name not in {"result.json", "stdout.log", "stderr.log", "task.json"} or not target.is_file():
+                if not root.is_relative_to(project) or not target.is_relative_to(root) or target.name not in {"result.json", "stdout.log", "stderr.log", "task.json"} or not target.is_file():
                     raise ValueError("Artifact is outside the allowed task outputs.")
                 return self.respond(200, {"path": relative, "content": target.read_text(encoding="utf-8", errors="replace")[:500000]})
             root = ROOT / "web"
@@ -396,23 +462,52 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(content)))
             self.end_headers()
             self.wfile.write(content)
-        except (ValueError, OSError, KeyError) as error:
+        except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
             self.respond(400, {"error": str(error)})
 
     def do_POST(self):
-        if not self.valid_host() or not secrets.compare_digest(self.headers.get("X-CSRF-Token", ""), self.server.app.token):
+        if not self.valid_host():
             return self.respond(403, {"error": "Invalid local request token."})
         origin = self.headers.get("Origin")
         if origin and origin not in {f"http://127.0.0.1:{self.server.server_port}", f"http://localhost:{self.server.server_port}"}:
             return self.respond(403, {"error": "Cross-origin request rejected."})
         try:
+            app, url = self.surface()
+            if app is None:
+                return
+            if url.path != "/mcp" and not secrets.compare_digest(self.headers.get("X-CSRF-Token", ""), app.token):
+                return self.respond(403, {"error": "Invalid local request token."})
+            protocol = self.headers.get("MCP-Protocol-Version")
+            if url.path == "/mcp" and protocol and protocol not in {"2025-11-25", "2025-06-18", "2025-03-26"}:
+                raise ValueError("Unsupported MCP protocol version.")
+            if url.path == "/mcp" and self.headers.get_content_type() != "application/json":
+                return self.respond(415, {"error": "Use application/json."})
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 1000000:
+            if not 0 < length <= (10000000 if url.path == "/api/profile" else 1000000):
                 raise ValueError("Request size is invalid.")
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):
                 raise ValueError("Supply a JSON object.")
-            self.respond(200, self.server.app.post(urlparse(self.path).path, data))
+            if url.path == "/mcp":
+                root = app.require_project()
+                args = ["node", str(ROOT / "portable/mcp.cjs"), str(root)]
+                if self.server.app_tools:
+                    args.append(self.server.app_tools)
+                result = subprocess.run(args, input=json.dumps(data), cwd=root, capture_output=True,
+                                        encoding="utf-8", timeout=30)
+                if result.returncode:
+                    raise ValueError(result.stderr.strip() or "MCP request failed")
+                reply = json.loads(result.stdout)
+                if reply is None:
+                    self.send_response(202)
+                    self.end_headers()
+                    return
+                return self.respond(200, reply)
+            if url.path == "/api/project":
+                if self.path.startswith("/__workbench/") or app.bound:
+                    raise ValueError("This panel is bound to its project.")
+                return self.respond(200, self.server.select_project(app, data["path"]))
+            self.respond(200, app.post(url.path, data))
         except (ValueError, OSError, KeyError, RuntimeError, TypeError, subprocess.TimeoutExpired) as error:
             self.respond(400, {"error": str(error)})
 
@@ -421,19 +516,43 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class WorkbenchServer(ThreadingHTTPServer):
+    def select_project(self, previous, path):
+        root = Workbench.project_path(path)
+        with self.project_lock, previous.lock:
+            if previous is not self.app or previous.busy():
+                raise ValueError("Wait for the current project before switching.")
+            selected = next((app for app in self.panels.values() if app.project == root), None)
+            if selected is None:
+                selected = Workbench(root, previous.executable, previous.agent_factory)
+                self.panels[selected.panel_id] = selected
+            if previous.project is None:
+                previous.pool.shutdown()
+            self.app = selected
+            return selected.state()
+
     def server_close(self):
         super().server_close()
         app = getattr(self, "app", None)
-        if app:
+        for app in {app, *getattr(self, "panels", {}).values()}:
+            if not app:
+                continue
             for job in app.jobs.values():
                 if not isinstance(job, dict) and job.snapshot()["state"] in {"created", "starting", "running", "cancelling"}:
                     job.cancel()
             app.pool.shutdown(wait=True)
 
 
-def create_server(project=None, port=8792, executable=None, agent_factory=AgentJob):
+def create_server(project=None, port=8792, executable=None, agent_factory=AgentJob, *, bound=False, app_tools=None):
     server = WorkbenchServer(("127.0.0.1", port), Handler)
     server.app = Workbench(project, executable, agent_factory)
+    server.project_lock = threading.RLock()
+    server.panels = {server.app.panel_id: server.app} if project else {}
+    server.app.bound = bound
+    if bound and not project:
+        raise ValueError("A bound panel requires a project.")
+    if app_tools and not bound:
+        raise ValueError("App tools require a bound project.")
+    server.app_tools = str(Path(app_tools).resolve(strict=True)) if app_tools else None
     return server
 
 
@@ -442,8 +561,10 @@ if __name__ == "__main__":
     parser.add_argument("--project")
     parser.add_argument("--port", type=int, default=8792)
     parser.add_argument("--codex")
+    parser.add_argument("--bound", action="store_true")
+    parser.add_argument("--app-tools", help="Host-owned CommonJS tool registry")
     options = parser.parse_args()
-    server = create_server(options.project, options.port, options.codex)
+    server = create_server(options.project, options.port, options.codex, bound=options.bound, app_tools=options.app_tools)
     print(f"Apex Workbench: http://127.0.0.1:{server.server_port}", flush=True)
     try:
         server.serve_forever()

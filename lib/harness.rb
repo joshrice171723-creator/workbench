@@ -41,7 +41,7 @@ class HarnessCLI
     @project = File.realpath(@options.fetch(:project) { raise "Supply --project PATH" })
     raise "Project must be a directory" unless File.directory?(@project)
     @home = File.join(@project, ".harness")
-    return initialize_project if @command == "init"
+    return initialize_project if @command == "init" || (@command == "install" && !File.file?(File.join(@home, "project.json")))
     return discover if @command == "discover"
     raise "Run init for this project first" unless File.file?(File.join(@home, "project.json"))
     File.open(File.join(@home, "runtime.lock"), "a") do |lock|
@@ -248,6 +248,10 @@ class HarnessCLI
               "harness_version" => VERSION, "engine" => config["engine"], "agent" => config["agent"],
               "execution" => config.fetch("execution", { "max_repair_rounds" => 3 }),
               "questions_sha256" => file_hash(File.join(@home, "config/questions.json")) }
+    if @starting_profile
+      task_record["profile"] = @starting_profile
+      task_record["profile_sha256"] = hash_object(@starting_profile)
+    end
     Dir.mktmpdir("start-", @home) do |stage|
       @task_dir = File.join(stage, "task")
       immutable(File.join(@task_dir, "task.json"), task_record)

@@ -9,6 +9,8 @@ import sys
 import threading
 import uuid
 
+from activity import publish
+
 
 def process_group():
     return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
@@ -56,6 +58,13 @@ class WorkflowJob:
         out, error = self.proc.communicate()
         cancelled = self.record["state"] == "cancelling"
         state = "cancelled" if cancelled else "failed" if self.proc.returncode else "completed"
+        if cancelled:
+            folder = self.log_dir.parents[2] / "loops" / self.record["task_id"]
+            try:
+                stage = json.loads((folder / "state.json").read_text(encoding="utf-8"))["stage"]
+            except (OSError, ValueError, KeyError):
+                stage = "plan"
+            publish(folder, stage, "Workbench", "Run cancelled")
         self.record.update(response=out.strip(), error=error.strip(), exit_code=self.proc.returncode, state=state)
         self.write("result.json")
 
